@@ -149,15 +149,28 @@ Produis un briefing concis, factuel et neutre en français, structuré exactemen
 2. **Veille Présidentielle 2027 & Fiscalité** (3 points max sur les candidats, la trajectoire budgétaire/OAT ou la fiscalité de l'épargne/PEA).
 3. **Pistes de réflexion pour le prochain ordre** (2 à 3 lignes pragmatiques sur le rééquilibrage et les replis éventuels, en rappelant qu'il ne s'agit pas d'un conseil financier réglementé).
 """
-    derniere_erreur = ""
-    for modele in ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.0-flash"]:
+    erreurs = []
+    for modele in ["gemini-3.8-flash", "gemini-2.5-flash"]:
         try:
             reponse = client.models.generate_content(model=modele, contents=prompt)
             if reponse and reponse.text:
                 return reponse.text
         except Exception as e:
-            derniere_erreur = str(e)
-    return f"Impossible de joindre l'API Gemini pour le moment ({derniere_erreur})."
+            erreurs.append(f"- `{modele}` : {e}")
+
+    # Si aucun n'a répondu, on demande à l'API la liste exacte des modèles accessibles sur ta clé
+    try:
+        dispos = [m.name for m in client.models.list() if "gemini" in m.name.lower()][:10]
+        liste_dispos = "\n".join(f"- `{m}`" for m in dispos)
+    except Exception as e:
+        liste_dispos = f"(impossible de lister les modèles : {e})"
+
+    return (
+        "**Erreurs rencontrées :**\n"
+        + "\n".join(erreurs)
+        + "\n\n**Modèles accessibles avec ta clé :**\n"
+        + liste_dispos
+    )
 
 
 def charger_donnees_pea() -> tuple[pd.DataFrame, dict]:
