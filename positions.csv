@@ -1,0 +1,6 @@
+nom,ticker,quantite,pru,us,europe,em,autres,cours_secours
+Amundi PEA MSCI World,DCAM.PA,348,5.50,0.71,0.16,0.00,0.13,5.99
+Amundi PEA MSCI EM,PAEEM.PA,32,25.50,0.00,0.00,1.00,0.00,27.97
+Amundi PEA S&P 500,PSP5.PA,11,47.40,1.00,0.00,0.00,0.00,53.60
+Thales,HO.PA,1,240.00,0.00,1.00,0.00,0.00,260.20
+BNP STOXX Europe 600,ETZ.PA,5,21.72,0.00,1.00,0.00,0.00,21.72
