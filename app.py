@@ -150,7 +150,7 @@ Produis un briefing concis, factuel et neutre en français, structuré exactemen
 3. **Pistes de réflexion pour le prochain ordre** (2 à 3 lignes pragmatiques sur le rééquilibrage et les replis éventuels, en rappelant qu'il ne s'agit pas d'un conseil financier réglementé).
 """
     erreurs = []
-    for modele in ["gemini-3.8-flash", "gemini-2.5-flash"]:
+    for modele in ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]:
         try:
             reponse = client.models.generate_content(model=modele, contents=prompt)
             if reponse and reponse.text:
