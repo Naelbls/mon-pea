@@ -1,3 +1,4 @@
+from graphiques import afficher_onglet_graphiques
 from datetime import datetime
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -207,8 +208,9 @@ if h2.button("🔄 Tout actualiser"):
     st.cache_data.clear()
     st.rerun()
 
-tab_pea, tab_macro, tab_pol, tab_ia = st.tabs([
+tab_pea, tab_graph, tab_macro, tab_pol, tab_ia = st.tabs([
     "📊 Mon PEA & Ordres",
+    "📈 Graphiques & Comparatifs",
     "🌍 Macro & Actus Marchés",
     "🇫🇷 Présidentielle 2027",
     "🤖 Copilote IA & Pistes",
@@ -300,6 +302,9 @@ def afficher_onglet_pea():
 
 with tab_pea:
     afficher_onglet_pea()
+
+with tab_graph:
+    afficher_onglet_graphiques()
 
 
 # ==============================================================================
