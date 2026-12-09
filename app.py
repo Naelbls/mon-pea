@@ -1,3 +1,4 @@
+from portefeuille import calculer_positions_depuis_transactions, compter_ordres_annee
 from graphiques import afficher_onglet_graphiques
 from datetime import datetime
 from urllib.parse import quote
@@ -175,6 +176,8 @@ Produis un briefing concis, factuel et neutre en français, structuré exactemen
 
 
 def charger_donnees_pea() -> tuple[pd.DataFrame, dict]:
+    df = calculer_positions_depuis_transactions()
+if df.empty:
     df = pd.read_csv("positions.csv")
     prix_live = recuperer_cours_et_drawdown(df["ticker"].tolist())
     df["cours"] = [
