@@ -177,8 +177,9 @@ Produis un briefing concis, factuel et neutre en français, structuré exactemen
 
 def charger_donnees_pea() -> tuple[pd.DataFrame, dict]:
     df = calculer_positions_depuis_transactions()
-if df.empty:
-    df = pd.read_csv("positions.csv")
+    if df.empty:
+        df = pd.read_csv("positions.csv")
+
     prix_live = recuperer_cours_et_drawdown(df["ticker"].tolist())
     df["cours"] = [
         prix_live[t]["cours"] if prix_live[t]["cours"] is not None else fallback
