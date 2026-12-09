@@ -4,6 +4,8 @@ import plotly.graph_objects as go
 import streamlit as st
 import yfinance as yf
 
+from portefeuille import construire_historique_dca
+
 PERIODES = {
     "1 mois": "1mo",
     "3 mois": "3mo",
@@ -13,19 +15,12 @@ PERIODES = {
     "3 ans": "3y",
 }
 
-# Grands ETF éligibles PEA (références liquides avec historique long)
 BENCHMARKS_PEA = {
     "MSCI World (CW8)": "CW8.PA",
     "S&P 500 (ESE)": "ESE.PA",
     "Nasdaq-100 (PUST)": "PUST.PA",
     "STOXX Europe 600 (ETZ)": "ETZ.PA",
     "Émergents (PAEEM)": "PAEEM.PA",
-}
-
-# Substitut historique pour les ETF très récents (ex: DCAM lancé en 2025) sur horizon > 1 an
-PROXY_LONG_TERME = {
-    "DCAM.PA": "CW8.PA",
-    "WPEA.PA": "CW8.PA",
 }
 
 GROUPES_FR = {
@@ -55,7 +50,9 @@ def telecharger_historique(tickers: tuple[str, ...], periode: str) -> pd.DataFra
             hist = yf.Ticker(t).history(period=periode)
             if not hist.empty and "Close" in hist:
                 s = hist["Close"].copy()
-                s.index = pd.to_datetime(s.index).tz_localize(None).normalize()
+                if s.index.tz is not None:
+                    s.index = s.index.tz_localize(None)
+                s.index = pd.to_datetime(s.index).normalize()
                 s = s[~s.index.duplicated(keep="last")]
                 series[t] = s
         except Exception:
@@ -63,20 +60,14 @@ def telecharger_historique(tickers: tuple[str, ...], periode: str) -> pd.DataFra
 
     if not series:
         return pd.DataFrame()
-
-    df = pd.DataFrame(series).sort_index()
-    # Comble les jours fériés décalés entre Paris, Londres, Milan et Amsterdam
-    df = df.ffill().bfill(limit=5).dropna(how="any")
-    return df
+    return pd.DataFrame(series).sort_index().ffill().bfill(limit=5).dropna(how="any")
 
 
 def normaliser_perf_pct(df_prix: pd.DataFrame) -> pd.DataFrame:
-    """Transforme des cours bruts en performance cumulée (%) à partir de 0 %."""
     return (df_prix / df_prix.iloc[0] - 1.0) * 100.0
 
 
 def calculer_stats(df_prix: pd.DataFrame) -> pd.DataFrame:
-    """Calcule performance, volatilité annualisée et écart au plus haut sur la période."""
     lignes = []
     for col in df_prix.columns:
         s = df_prix[col].dropna()
@@ -94,25 +85,33 @@ def calculer_stats(df_prix: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(lignes).sort_values("Performance (%)", ascending=False)
 
 
-def tracer_courbes_perf(df_perf: pd.DataFrame, ligne_phare: str | None = None, ligne_pointillee: str | None = None):
-    """Affiche un graphique Plotly propre avec mise en valeur optionnelle d'une courbe."""
+def tracer_courbes(
+    df_courbes: pd.DataFrame,
+    titre_y: str,
+    unite: str = "%",
+    ligne_phare: str | None = None,
+    ligne_pointillee: str | None = None,
+    ligne_zero: bool = True,
+):
     fig = go.Figure()
-    for col in df_perf.columns:
+    for col in df_courbes.columns:
         largeur = 3.5 if col == ligne_phare else 1.8
         style = "dot" if col == ligne_pointillee else "solid"
+        fmt_hover = "%{y:,.2f} €" if unite == "€" else "%{y:+.2f} %"
         fig.add_trace(
             go.Scatter(
-                x=df_perf.index,
-                y=df_perf[col],
+                x=df_courbes.index,
+                y=df_courbes[col],
                 mode="lines",
                 name=col,
                 line=dict(width=largeur, dash=style),
-                hovertemplate="%{y:+.2f} %<extra>%{fullData.name}</extra>",
+                hovertemplate=f"{fmt_hover}<extra>%{{fullData.name}}</extra>",
             )
         )
-    fig.add_hline(y=0, line_dash="dash", line_color="gray", opacity=0.45)
+    if ligne_zero:
+        fig.add_hline(y=0, line_dash="dash", line_color="gray", opacity=0.45)
     fig.update_layout(
-        yaxis_title="Performance cumulée (%)",
+        yaxis_title=titre_y,
         hovermode="x unified",
         height=430,
         margin=dict(t=15, b=15, l=10, r=10),
@@ -122,91 +121,82 @@ def tracer_courbes_perf(df_perf: pd.DataFrame, ligne_phare: str | None = None, l
 
 
 def afficher_onglet_graphiques():
-    st.subheader("📈 Comparatifs de performance & Valeurs phares")
-
-    c_per, c_mode = st.columns([1.2, 2])
-    label_periode = c_per.selectbox("Période d'analyse", list(PERIODES.keys()), index=4)
-    periode = PERIODES[label_periode]
-    mode_pea = c_mode.radio(
-        "Comparaison PEA",
-        ["Mon PEA vs Meilleur ETF PEA uniquement", "Mon PEA vs Tous les grands ETF PEA"],
-        horizontal=True,
-    )
+    st.subheader("📈 Performance réelle (DCA) & Comparatifs")
 
     # ==========================================================================
-    # 1. MON PEA VS MEILLEUR ETF ÉLIGIBLE PEA
+    # 1. MON PEA RÉEL VS MÊME DCA EN 100 % ETF ÉLIGIBLE PEA
     # ==========================================================================
-    st.markdown("### 1. Mon PEA face aux meilleurs ETF éligibles PEA")
+    st.markdown("### 1. Mon PEA réel face au même DCA en 100 % ETF PEA")
 
-    df_pos = pd.read_csv("positions.csv")
-    df_pos = df_pos[df_pos["quantite"] > 0].copy()
-
-    # Calcul des poids actuels pour reconstituer l'évolution du portefeuille
-    df_pos["val_ref"] = df_pos["quantite"] * df_pos["cours_secours"]
-    poids_pea = {}
-    proxy_utilise = False
-    for _, r in df_pos.iterrows():
-        t = str(r["ticker"])
-        if periode == "3y" and t in PROXY_LONG_TERME:
-            t = PROXY_LONG_TERME[t]
-            proxy_utilise = True
-        poids_pea[t] = poids_pea.get(t, 0.0) + float(r["val_ref"])
-
-    total_ref = sum(poids_pea.values())
-    poids_pea = {t: v / total_ref for t, v in poids_pea.items()} if total_ref else {}
-
-    tous_tickers_1 = tuple(list(poids_pea.keys()) + list(BENCHMARKS_PEA.values()))
-    hist_1 = telecharger_historique(tous_tickers_1, periode)
-
-    if hist_1.empty:
-        st.warning("Impossible de charger l'historique boursier pour le moment.")
+    hist_dca = construire_historique_dca(BENCHMARKS_PEA)
+    if hist_dca.empty:
+        st.warning("Ajoute ton fichier `transactions.csv` à la racine du dépôt pour activer le suivi réel.")
     else:
-        # Indice base 100 reconstruit à partir des poids actuels de ton PEA
-        courbe_pea = pd.Series(0.0, index=hist_1.index)
-        poids_dispo = 0.0
-        for t, w in poids_pea.items():
-            if t in hist_1.columns:
-                courbe_pea += w * (hist_1[t] / hist_1[t].iloc[0])
-                poids_dispo += w
-        if poids_dispo > 0:
-            courbe_pea = (courbe_pea / poids_dispo) * 100.0
+        col_a, col_b = st.columns([1.4, 2])
+        affichage_unite = col_a.radio("Affichage", ["En euros (€)", "Plus-value sur capital investi (%)"], horizontal=True)
+        mode_bench = col_b.radio(
+            "Courbes comparées",
+            ["Mon PEA vs Meilleur ETF (même DCA)", "Mon PEA vs Tous les ETF PEA (même DCA)"],
+            horizontal=True,
+        )
 
-        df_comp = pd.DataFrame({"⭐ Mon PEA (allocation actuelle)": courbe_pea})
-        perfs_etf = {}
-        for nom, ticker in BENCHMARKS_PEA.items():
-            if ticker in hist_1.columns:
-                df_comp[nom] = (hist_1[ticker] / hist_1[ticker].iloc[0]) * 100.0
-                perfs_etf[nom] = (hist_1[ticker].iloc[-1] / hist_1[ticker].iloc[0] - 1.0) * 100.0
+        dernier = hist_dca.iloc[-1]
+        cap_inv = float(dernier["Capital investi (€)"])
+        val_pea = float(dernier["⭐ Mon PEA réel (€)"])
+        pv_pea_eur = val_pea - cap_inv
+        pv_pea_pct = (pv_pea_eur / cap_inv * 100.0) if cap_inv > 0 else 0.0
 
-        meilleur_nom = max(perfs_etf, key=perfs_etf.get)
-        meilleur_perf = perfs_etf[meilleur_nom]
-        perf_pea = (courbe_pea.iloc[-1] / courbe_pea.iloc[0] - 1.0) * 100.0
-        ecart = perf_pea - meilleur_perf
+        cols_bench = [c for c in hist_dca.columns if c.startswith("Même DCA")]
+        meilleur_col = max(cols_bench, key=lambda c: float(dernier[c]))
+        val_meilleur = float(dernier[meilleur_col])
+        pv_meilleur_pct = ((val_meilleur - cap_inv) / cap_inv * 100.0) if cap_inv > 0 else 0.0
+        ecart_eur = val_pea - val_meilleur
 
-        k1, k2, k3 = st.columns(3)
-        k1.metric(f"Mon PEA ({label_periode})", f"{perf_pea:+.2f} %")
-        k2.metric(f"🏆 Meilleur ETF PEA ({label_periode})", meilleur_nom, f"{meilleur_perf:+.2f} %")
-        k3.metric("Écart Mon PEA vs N°1", f"{ecart:+.2f} pts")
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Capital investi réel", f"{cap_inv:,.2f} €".replace(",", " "))
+        k2.metric("⭐ Mon PEA réel", f"{val_pea:,.2f} €".replace(",", " "), f"{pv_pea_eur:+.2f} € ({pv_pea_pct:+.1f} %)")
+        k3.metric("🏆 Meilleur ETF (même DCA)", meilleur_col.replace("Même DCA · ", ""), f"{val_meilleur:,.2f} € ({pv_meilleur_pct:+.1f} %)".replace(",", " "))
+        k4.metric("Écart Mon PEA vs N°1", f"{ecart_eur:+.2f} €".replace(",", " "))
 
-        df_perf_1 = normaliser_perf_pct(df_comp)
-        if mode_pea == "Mon PEA vs Meilleur ETF PEA uniquement":
-            cols_a_tracer = ["⭐ Mon PEA (allocation actuelle)", meilleur_nom]
-            tracer_courbes_perf(df_perf_1[cols_a_tracer], ligne_phare="⭐ Mon PEA (allocation actuelle)")
+        if affichage_unite == "En euros (€)":
+            cols_base = ["⭐ Mon PEA réel (€)", "Capital investi (€)"]
+            cols_traces = cols_base + ([meilleur_col] if mode_bench.startswith("Mon PEA vs Meilleur") else cols_bench)
+            tracer_courbes(
+                hist_dca[cols_traces],
+                titre_y="Valorisation (€)",
+                unite="€",
+                ligne_phare="⭐ Mon PEA réel (€)",
+                ligne_pointillee="Capital investi (€)",
+                ligne_zero=False,
+            )
         else:
-            tracer_courbes_perf(df_perf_1, ligne_phare="⭐ Mon PEA (allocation actuelle)")
+            df_pct = pd.DataFrame(index=hist_dca.index)
+            cap_serie = hist_dca["Capital investi (€)"].replace(0, np.nan)
+            df_pct["⭐ Mon PEA réel"] = (hist_dca["⭐ Mon PEA réel (€)"] / cap_serie - 1.0) * 100.0
+            liste_b = [meilleur_col] if mode_bench.startswith("Mon PEA vs Meilleur") else cols_bench
+            for c in liste_b:
+                df_pct[c] = (hist_dca[c] / cap_serie - 1.0) * 100.0
+            tracer_courbes(
+                df_pct.dropna(),
+                titre_y="Plus-value sur capital investi (%)",
+                unite="%",
+                ligne_phare="⭐ Mon PEA réel",
+            )
 
-        note = "Courbe PEA simulée à composition actuelle (en attendant l'historique transactions.csv)."
-        if proxy_utilise:
-            note += " Sur 3 ans, DCAM est remplacé par son équivalent historique CW8 (même indice MSCI World)."
-        st.caption(note)
+        st.caption(
+            "Comparaison sans biais : chaque courbe ETF simule l'achat exact de tes montants réels aux mêmes dates "
+            "et avec les mêmes frais que dans ton fichier transactions.csv."
+        )
 
     st.divider()
 
     # ==========================================================================
-    # 2. GRANDS GROUPES FRANÇAIS (INDUSTRIE, ÉNERGIE, DÉFENSE)
+    # 2. GRANDS GROUPES FRANÇAIS & BANQUES (SÉLECTEUR DE PÉRIODE COMMUN)
     # ==========================================================================
-    st.markdown("### 2. Grands groupes français (Schneider, Air Liquide, Thales, Safran, Total)")
+    label_periode = st.selectbox("Période pour les valeurs françaises & banques", list(PERIODES.keys()), index=4)
+    periode = PERIODES[label_periode]
 
+    st.markdown("### 2. Grands groupes français (Schneider, Air Liquide, Thales, Safran, Total)")
     f1, f2 = st.columns([2.5, 1])
     sel_fr = f1.multiselect("Valeurs à comparer", list(GROUPES_FR.keys()), default=list(GROUPES_FR.keys()))
     ajout_cac = f2.checkbox("Afficher le CAC 40 en repère", value=True)
@@ -220,8 +210,9 @@ def afficher_onglet_graphiques():
                 renommage_fr["^FCHI"] = "CAC 40 (Repère)"
             df_fr = hist_fr[list(renommage_fr.keys())].rename(columns=renommage_fr)
 
-            tracer_courbes_perf(
+            tracer_courbes(
                 normaliser_perf_pct(df_fr),
+                titre_y="Performance cumulée (%)",
                 ligne_phare="Thales" if "Thales" in df_fr.columns else None,
                 ligne_pointillee="CAC 40 (Repère)" if ajout_cac else None,
             )
@@ -236,11 +227,7 @@ def afficher_onglet_graphiques():
 
     st.divider()
 
-    # ==========================================================================
-    # 3. GRANDES BANQUES EUROPÉENNES & INTERNATIONALES
-    # ==========================================================================
     st.markdown("### 3. Grandes banques (BNP Paribas, HSBC, Crédit Agricole, UniCredit...)")
-
     sel_bq = st.multiselect("Banques à comparer", list(BANQUES.keys()), default=list(BANQUES.keys()))
     if sel_bq:
         tickers_bq = [BANQUES[n] for n in sel_bq]
@@ -249,7 +236,7 @@ def afficher_onglet_graphiques():
             renommage_bq = {BANQUES[n]: n for n in sel_bq if BANQUES[n] in hist_bq.columns}
             df_bq = hist_bq[list(renommage_bq.keys())].rename(columns=renommage_bq)
 
-            tracer_courbes_perf(normaliser_perf_pct(df_bq))
+            tracer_courbes(normaliser_perf_pct(df_bq), titre_y="Performance cumulée (%)")
             st.dataframe(
                 calculer_stats(df_bq).style.format({
                     "Performance (%)": "{:+.2f}%",
